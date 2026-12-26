@@ -65,6 +65,22 @@ npm run start:dev
 - `PATCH /api/v1/transactions/:id` - Update transaction
 - `DELETE /api/v1/transactions/:id` - Delete transaction
 
+### Clients
+- `GET /api/v1/clients` - List clients
+- `POST /api/v1/clients` - Add a client
+- `PATCH /api/v1/clients/:id` - Update a client
+- `DELETE /api/v1/clients/:id` - Delete a client without payments
+
+### Goals
+- `GET /api/v1/goals` - List monthly targets and budgets
+- `PUT /api/v1/goals/:month` - Set the goal for a month
+- `DELETE /api/v1/goals/:month` - Remove it
+
+### Notifications
+- `GET /api/v1/notifications` - List with unread count
+- `POST /api/v1/notifications/read` - Mark all as read
+- `POST /api/v1/notifications/:id/read` - Mark one as read
+
 ## Multi-Tenancy
 
 All requests (except auth endpoints) require the `x-org-id` header to scope data to an organization.

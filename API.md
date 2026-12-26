@@ -521,9 +521,12 @@ x-org-id: <organization_id>
   "date": "2024-01-15T10:00:00Z",
   "category": "Salary",
   "tags": ["income", "monthly"],
-  "toAccountId": "clxabc..."
+  "toAccountId": "clxabc...",
+  "clientId": "clxabc..."
 }
 ```
+
+`clientId` is optional and only allowed on income. Send `null` when updating to remove it.
 
 **Request Body (EXPENSE):**
 ```json
@@ -720,6 +723,87 @@ x-org-id: <organization_id>
 
 **Notes:**
 - Balance changes are reverted before deletion
+
+---
+
+## Client Endpoints
+
+**Client, goal and notification endpoints require both Bearer token and x-org-id header.**
+
+### GET /clients
+List the organization's clients by name.
+
+### POST /clients
+```json
+{
+  "name": "Cedar Logistics",
+  "email": "finance@example.com"
+}
+```
+`email` is optional. Names are unique within an organization (409 when taken).
+
+### PATCH /clients/:id
+Accepts `name`, `email` and `isActive`.
+
+### DELETE /clients/:id
+Refused with 400 when the client has payments. Set `isActive` to `false` instead.
+
+---
+
+## Goal Endpoints
+
+A goal applies from its month until a later month sets a new one.
+
+### GET /goals
+Oldest first.
+```json
+[
+  { "month": "2026-10", "revenueTarget": "50000", "expenseBudget": "30000" }
+]
+```
+
+### PUT /goals/:month
+Create or replace the goal for a month (`YYYY-MM`). Either amount can be left out.
+```json
+{
+  "revenueTarget": 50000,
+  "expenseBudget": 30000
+}
+```
+
+### DELETE /goals/:month
+Remove the goal. The one before it applies again.
+
+---
+
+## Notification Endpoints
+
+Members are told about entries recorded by others, asset accounts that drop below 1000, and
+months that go over their expense budget. Read state is kept per person.
+
+### GET /notifications
+```json
+{
+  "unread": 1,
+  "items": [
+    {
+      "id": "clxabc...",
+      "kind": "OVER_BUDGET",
+      "title": "Over budget",
+      "message": "...",
+      "createdAt": "2026-12-20T10:00:00.000Z",
+      "read": false
+    }
+  ]
+}
+```
+`kind` is `ENTRY`, `LOW_BALANCE` or `OVER_BUDGET`.
+
+### POST /notifications/read
+Mark all as read.
+
+### POST /notifications/:id/read
+Mark one as read.
 
 ---
 
@@ -921,6 +1005,21 @@ curl -X GET http://localhost:3001/api/v1/accounts \
 - `tags` - Tags array
 - `fromAccountId` - Source account (optional)
 - `toAccountId` - Destination account (optional)
+- `clientId` - Who paid, for income (optional)
+
+### Client
+- `organizationId` and `name` - Unique together
+- `email` - Contact email (optional)
+- `isActive` - Offered when recording income
+
+### MonthlyGoal
+- `organizationId` and `month` - Unique together
+- `revenueTarget`, `expenseBudget` - Monthly amounts (optional)
+
+### Notification
+- `kind`, `title`, `message` - What happened
+- `actorId` - Who caused it (optional)
+- `NotificationRead` - One row per person who has read it
 
 ---
 

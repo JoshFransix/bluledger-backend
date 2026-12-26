@@ -49,4 +49,9 @@ export class UpdateTransactionDto {
   @IsString()
   @IsOptional()
   toAccountId?: string;
+
+  @ApiProperty({ required: false, nullable: true, description: 'Null removes the client' })
+  @IsString()
+  @IsOptional()
+  clientId?: string | null;
 }

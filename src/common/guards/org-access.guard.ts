@@ -1,9 +1,20 @@
-import { Injectable, CanActivate, ExecutionContext, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { ALLOW_VIEWER } from '../decorators/allow-viewer.decorator';
+import {
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { OrganizationsService } from '../../organizations/organizations.service';
 
 @Injectable()
 export class OrgAccessGuard implements CanActivate {
-  constructor(private organizationsService: OrganizationsService) {}
+  constructor(
+    private organizationsService: OrganizationsService,
+    private reflector: Reflector,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
@@ -19,10 +30,17 @@ export class OrgAccessGuard implements CanActivate {
     }
 
     // Verify user has access to this organization
-    const hasAccess = await this.organizationsService.verifyUserAccess(orgId, user.id);
+    const role = await this.organizationsService.getUserRole(orgId, user.id);
 
-    if (!hasAccess) {
+    if (!role) {
       throw new ForbiddenException('You do not have access to this organization');
+    }
+
+    const viewerAllowed =
+      request.method === 'GET' || this.reflector.get<boolean>(ALLOW_VIEWER, context.getHandler());
+
+    if (role === 'viewer' && !viewerAllowed) {
+      throw new ForbiddenException('Viewers cannot make changes');
     }
 
     // Attach orgId to request for easy access in controllers

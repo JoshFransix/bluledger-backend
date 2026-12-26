@@ -21,6 +21,8 @@ model User {
   // Organization memberships
   memberships OrganizationMember[]
 
+  notificationReads NotificationRead[]
+
   @@map("users")
 }
 
@@ -49,6 +51,10 @@ model Organization {
 
   // Transactions belonging to this organization
   transactions Transaction[]
+
+  clients       Client[]
+  goals         MonthlyGoal[]
+  notifications Notification[]
 
   @@map("organizations")
 }
@@ -123,8 +129,75 @@ model Transaction {
   toAccountId    String?
   toAccount      Account?        @relation("ToAccount", fields: [toAccountId], references: [id])
   
+  // Who paid (income only)
+  clientId       String?
+  client         Client?         @relation(fields: [clientId], references: [id])
+
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
+  @@index([organizationId, date])
   @@map("transactions")
+}
+
+model Client {
+  id             String        @id @default(cuid())
+  organizationId String
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  email          String?
+  isActive       Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  transactions   Transaction[]
+
+  @@unique([organizationId, name])
+  @@map("clients")
+}
+
+// Applies from its month until a later goal replaces it.
+model MonthlyGoal {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  month          String // YYYY-MM
+  revenueTarget  Decimal?     @db.Decimal(15, 2)
+  expenseBudget  Decimal?     @db.Decimal(15, 2)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([organizationId, month])
+  @@map("monthly_goals")
+}
+
+enum NotificationKind {
+  ENTRY
+  LOW_BALANCE
+  OVER_BUDGET
+}
+
+model Notification {
+  id             String             @id @default(cuid())
+  organizationId String
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  kind           NotificationKind
+  title          String
+  message        String
+  actorId        String?
+  createdAt      DateTime           @default(now())
+  reads          NotificationRead[]
+
+  @@index([organizationId, createdAt])
+  @@map("notifications")
+}
+
+model NotificationRead {
+  notificationId String
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  readAt         DateTime     @default(now())
+
+  @@id([notificationId, userId])
+  @@map("notification_reads")
 }

@@ -6,6 +6,9 @@ import { UsersModule } from './users/users.module';
 import { OrganizationsModule } from './organizations/organizations.module';
 import { AccountsModule } from './accounts/accounts.module';
 import { TransactionsModule } from './transactions/transactions.module';
+import { ClientsModule } from './clients/clients.module';
+import { GoalsModule } from './goals/goals.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { PrismaModule } from './prisma/prisma.module';
 
 @Module({
@@ -19,6 +22,9 @@ import { PrismaModule } from './prisma/prisma.module';
     OrganizationsModule,
     AccountsModule,
     TransactionsModule,
+    ClientsModule,
+    GoalsModule,
+    NotificationsModule,
   ],
   controllers: [AppController],
 })

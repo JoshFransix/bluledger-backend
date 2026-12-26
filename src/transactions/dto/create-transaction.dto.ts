@@ -1,5 +1,14 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsEnum, IsNumber, IsString, IsOptional, IsDateString, IsArray, Min } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsEnum,
+  IsNumber,
+  IsString,
+  IsOptional,
+  IsDateString,
+  IsArray,
+  Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateTransactionDto {
@@ -8,7 +17,7 @@ export class CreateTransactionDto {
   @IsNotEmpty()
   type: 'INCOME' | 'EXPENSE' | 'TRANSFER';
 
-  @ApiProperty({ example: 1000.50, description: 'Transaction amount (must be positive)' })
+  @ApiProperty({ example: 1000.5, description: 'Transaction amount (must be positive)' })
   @IsNumber()
   @IsNotEmpty()
   @Min(0.01, { message: 'Amount must be greater than zero' })
@@ -50,4 +59,9 @@ export class CreateTransactionDto {
   @IsString()
   @IsOptional()
   toAccountId?: string;
+
+  @ApiProperty({ example: 'client-id-789', required: false, description: 'Who paid. Income only.' })
+  @IsString()
+  @IsOptional()
+  clientId?: string;
 }

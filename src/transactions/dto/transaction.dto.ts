@@ -35,6 +35,9 @@ export class TransactionDto {
   toAccountId: string | null;
 
   @ApiProperty()
+  clientId: string | null;
+
+  @ApiProperty()
   createdAt: Date;
 
   @ApiProperty()

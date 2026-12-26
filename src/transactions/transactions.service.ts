@@ -1,347 +1,310 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma, Transaction } from '@prisma/client';
+import { Decimal } from '@prisma/client/runtime/library';
+import { GoalsService } from '../goals/goals.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
-import { Decimal } from '@prisma/client/runtime/library';
+import { balanceChanges, monthBounds, monthOf } from './ledger';
+
+type Db = Prisma.TransactionClient;
+type Entry = Pick<Transaction, 'type' | 'fromAccountId' | 'toAccountId' | 'clientId'> & {
+  amount: Decimal | number;
+};
+
+const LOW_BALANCE = 1000;
+
+const RELATIONS = {
+  fromAccount: { select: { id: true, name: true } },
+  toAccount: { select: { id: true, name: true } },
+  client: { select: { id: true, name: true } },
+};
+
+const money = (amount: Decimal, currency: string) =>
+  `${currency} ${amount.toNumber().toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 
 @Injectable()
 export class TransactionsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private goals: GoalsService,
+    private notifications: NotificationsService,
+  ) {}
 
-  async create(orgId: string, dto: CreateTransactionDto) {
-    // Validate accounts belong to organization
-    if (dto.fromAccountId) {
-      await this.validateAccount(orgId, dto.fromAccountId);
-    }
-    if (dto.toAccountId) {
-      await this.validateAccount(orgId, dto.toAccountId);
-    }
-
-    // Validate transaction logic
-    this.validateTransactionLogic(dto);
-
-    const transaction = await this.prisma.transaction.create({
-      data: {
-        organizationId: orgId,
+  async create(orgId: string, userId: string, dto: CreateTransactionDto) {
+    return this.prisma.$transaction(async (db) => {
+      const entry = {
         type: dto.type,
         amount: new Decimal(dto.amount),
-        currency: dto.currency || 'USD',
-        description: dto.description,
-        date: dto.date ? new Date(dto.date) : new Date(),
-        category: dto.category,
-        tags: dto.tags || [],
-        fromAccountId: dto.fromAccountId,
-        toAccountId: dto.toAccountId,
-      },
+        fromAccountId: dto.fromAccountId ?? null,
+        toAccountId: dto.toAccountId ?? null,
+        clientId: dto.clientId ?? null,
+      };
+      this.validateEntry(entry);
+      await this.validateReferences(db, orgId, entry);
+
+      const transaction = await db.transaction.create({
+        data: {
+          ...entry,
+          organizationId: orgId,
+          currency: dto.currency || 'USD',
+          description: dto.description,
+          date: dto.date ? new Date(dto.date) : new Date(),
+          category: dto.category,
+          tags: dto.tags || [],
+        },
+        include: RELATIONS,
+      });
+
+      await this.settle(db, orgId, null, transaction);
+      await this.notifications.create(db, {
+        organizationId: orgId,
+        actorId: userId,
+        kind: 'ENTRY',
+        title: {
+          INCOME: 'Income received',
+          EXPENSE: 'Expense recorded',
+          TRANSFER: 'Transfer made',
+        }[transaction.type],
+        message: `${transaction.description || transaction.category || 'No description'}, ${money(
+          transaction.amount,
+          transaction.currency,
+        )}`,
+      });
+
+      return this.formatTransaction(transaction);
     });
-
-    // Update account balances
-    await this.updateAccountBalances(transaction);
-
-    return this.formatTransaction(transaction);
   }
 
   async findAll(
     orgId: string,
-    filters?: {
+    filters: {
       accountId?: string;
       type?: 'INCOME' | 'EXPENSE' | 'TRANSFER';
       startDate?: string;
       endDate?: string;
       category?: string;
-    },
+    } = {},
   ) {
-    const where: any = { organizationId: orgId };
+    const { accountId, type, startDate, endDate, category } = filters;
+    const where: Prisma.TransactionWhereInput = { organizationId: orgId };
 
-    // Filter by account (either from or to)
-    if (filters?.accountId) {
-      where.OR = [
-        { fromAccountId: filters.accountId },
-        { toAccountId: filters.accountId },
-      ];
+    if (accountId) {
+      where.OR = [{ fromAccountId: accountId }, { toAccountId: accountId }];
     }
-
-    // Filter by type
-    if (filters?.type) {
-      where.type = filters.type;
+    if (type) {
+      where.type = type;
     }
-
-    // Filter by date range
-    if (filters?.startDate || filters?.endDate) {
-      where.date = {};
-      if (filters.startDate) {
-        where.date.gte = new Date(filters.startDate);
-      }
-      if (filters.endDate) {
-        where.date.lte = new Date(filters.endDate);
-      }
+    if (startDate || endDate) {
+      where.date = {
+        ...(startDate && { gte: new Date(startDate) }),
+        ...(endDate && { lte: new Date(endDate) }),
+      };
     }
-
-    // Filter by category
-    if (filters?.category) {
-      where.category = { contains: filters.category, mode: 'insensitive' };
+    if (category) {
+      where.category = { contains: category, mode: 'insensitive' };
     }
 
     const transactions = await this.prisma.transaction.findMany({
       where,
-      orderBy: { date: 'desc' },
-      include: {
-        fromAccount: {
-          select: { id: true, name: true },
-        },
-        toAccount: {
-          select: { id: true, name: true },
-        },
-      },
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      include: RELATIONS,
     });
 
     return transactions.map((transaction) => this.formatTransaction(transaction));
   }
 
   async findOne(orgId: string, transactionId: string) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: {
-        id: transactionId,
-        organizationId: orgId,
-      },
-      include: {
-        fromAccount: {
-          select: { id: true, name: true },
-        },
-        toAccount: {
-          select: { id: true, name: true },
-        },
-      },
-    });
-
-    if (!transaction) {
-      throw new NotFoundException(
-        `Transaction with ID '${transactionId}' not found in your organization.`
-      );
-    }
-
-    return this.formatTransaction(transaction);
+    return this.formatTransaction(await this.findOwn(this.prisma, orgId, transactionId));
   }
 
   async update(orgId: string, transactionId: string, dto: UpdateTransactionDto) {
-    // Get existing transaction
-    const existing = await this.prisma.transaction.findFirst({
-      where: {
-        id: transactionId,
-        organizationId: orgId,
-      },
+    return this.prisma.$transaction(async (db) => {
+      const existing = await this.findOwn(db, orgId, transactionId);
+      const type = dto.type ?? existing.type;
+      const pick = <T>(next: T | undefined, current: T) => (next === undefined ? current : next);
+
+      // Changing the type drops the account and client the new type has no use for.
+      const entry = {
+        type,
+        amount: dto.amount === undefined ? existing.amount : new Decimal(dto.amount),
+        fromAccountId: type === 'INCOME' ? null : pick(dto.fromAccountId, existing.fromAccountId),
+        toAccountId: type === 'EXPENSE' ? null : pick(dto.toAccountId, existing.toAccountId),
+        clientId: type === 'INCOME' ? pick(dto.clientId, existing.clientId) : null,
+      };
+      this.validateEntry(entry);
+      await this.validateReferences(db, orgId, entry, existing);
+
+      const transaction = await db.transaction.update({
+        where: { id: transactionId },
+        data: {
+          ...entry,
+          currency: dto.currency,
+          description: dto.description,
+          category: dto.category,
+          tags: dto.tags,
+          date: dto.date ? new Date(dto.date) : undefined,
+        },
+        include: RELATIONS,
+      });
+
+      await this.settle(db, orgId, existing, transaction);
+      return this.formatTransaction(transaction);
     });
-
-    if (!existing) {
-      throw new NotFoundException(
-        `Transaction with ID '${transactionId}' not found in your organization.`
-      );
-    }
-
-    // Validate new accounts if provided
-    if (dto.fromAccountId) {
-      await this.validateAccount(orgId, dto.fromAccountId);
-    }
-    if (dto.toAccountId) {
-      await this.validateAccount(orgId, dto.toAccountId);
-    }
-
-    // Revert old balance changes
-    await this.revertAccountBalances(existing);
-
-    // Update transaction
-    const updateData: any = { ...dto };
-    if (dto.amount !== undefined) {
-      updateData.amount = new Decimal(dto.amount);
-    }
-    if (dto.date) {
-      updateData.date = new Date(dto.date);
-    }
-
-    const transaction = await this.prisma.transaction.update({
-      where: { id: transactionId },
-      data: updateData,
-    });
-
-    // Apply new balance changes
-    await this.updateAccountBalances(transaction);
-
-    return this.formatTransaction(transaction);
   }
 
   async remove(orgId: string, transactionId: string) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: {
-        id: transactionId,
-        organizationId: orgId,
-      },
+    return this.prisma.$transaction(async (db) => {
+      const existing = await this.findOwn(db, orgId, transactionId);
+      await db.transaction.delete({ where: { id: transactionId } });
+      await this.settle(db, orgId, existing, null);
+      return { message: 'Transaction deleted successfully' };
     });
+  }
 
+  /** Moves the balances and raises any alert this change sets off. */
+  private async settle(
+    db: Db,
+    orgId: string,
+    before: Transaction | null,
+    after: Transaction | null,
+  ) {
+    for (const [accountId, change] of balanceChanges(before, after)) {
+      const account = await db.account.update({
+        where: { id: accountId },
+        data: { balance: { increment: change } },
+      });
+      const previous = account.balance.minus(change);
+      const crossed = previous.gte(LOW_BALANCE) && account.balance.lt(LOW_BALANCE);
+      if (account.type === 'ASSET' && crossed) {
+        await this.notifications.create(db, {
+          organizationId: orgId,
+          kind: 'LOW_BALANCE',
+          title: 'Low balance',
+          message: `${account.name} is down to ${money(account.balance, account.currency)}`,
+        });
+      }
+    }
+
+    if (after?.type === 'EXPENSE') await this.checkBudget(db, orgId, before, after);
+  }
+
+  private async checkBudget(db: Db, orgId: string, before: Transaction | null, after: Transaction) {
+    const month = monthOf(after.date);
+    if (month !== monthOf(new Date())) return;
+
+    const budget = (await this.goals.forMonth(orgId, month, db))?.expenseBudget;
+    if (!budget) return;
+
+    const { _sum } = await db.transaction.aggregate({
+      where: { organizationId: orgId, type: 'EXPENSE', date: monthBounds(month) },
+      _sum: { amount: true },
+    });
+    const spent = _sum.amount ?? new Decimal(0);
+    const alreadyCounted =
+      before?.type === 'EXPENSE' && monthOf(before.date) === month ? before.amount : 0;
+    const spentBefore = spent.minus(after.amount).plus(alreadyCounted);
+
+    if (spentBefore.lte(budget) && spent.gt(budget)) {
+      await this.notifications.create(db, {
+        organizationId: orgId,
+        kind: 'OVER_BUDGET',
+        title: 'Over budget',
+        message: `This month's expenses are ${money(spent, after.currency)}, over the ${money(
+          budget,
+          after.currency,
+        )} budget`,
+      });
+    }
+  }
+
+  private async findOwn(db: Db, orgId: string, transactionId: string) {
+    const transaction = await db.transaction.findFirst({
+      where: { id: transactionId, organizationId: orgId },
+      include: RELATIONS,
+    });
     if (!transaction) {
-      throw new NotFoundException('Transaction not found');
-    }
-
-    // Revert balance changes
-    await this.revertAccountBalances(transaction);
-
-    await this.prisma.transaction.delete({
-      where: { id: transactionId },
-    });
-
-    return { message: 'Transaction deleted successfully' };
-  }
-
-  private async validateAccount(orgId: string, accountId: string) {
-    const account = await this.prisma.account.findFirst({
-      where: {
-        id: accountId,
-        organizationId: orgId,
-      },
-    });
-
-    if (!account) {
-      throw new BadRequestException(
-        `Account with ID '${accountId}' not found in your organization. Please ensure the account exists and belongs to your organization.`
+      throw new NotFoundException(
+        `Transaction with ID '${transactionId}' not found in your organization.`,
       );
     }
-
-    if (!account.isActive) {
-      throw new BadRequestException(
-        `Account '${account.name}' is inactive. Please activate the account before creating transactions.`
-      );
-    }
-
-    return account;
+    return transaction;
   }
 
-  private validateTransactionLogic(dto: CreateTransactionDto) {
-    // Validate amount is positive
-    if (dto.amount <= 0) {
+  /** References that did not change are left alone, so old entries on inactive accounts stay editable. */
+  private async validateReferences(db: Db, orgId: string, entry: Entry, existing?: Entry) {
+    for (const key of ['fromAccountId', 'toAccountId'] as const) {
+      const id = entry[key];
+      if (!id || id === existing?.[key]) continue;
+      const account = await db.account.findFirst({ where: { id, organizationId: orgId } });
+      if (!account) {
+        throw new BadRequestException(`Account with ID '${id}' not found in your organization.`);
+      }
+      if (!account.isActive) {
+        throw new BadRequestException(
+          `Account '${account.name}' is inactive. Please activate the account before creating transactions.`,
+        );
+      }
+    }
+
+    if (entry.clientId && entry.clientId !== existing?.clientId) {
+      const client = await db.client.findFirst({
+        where: { id: entry.clientId, organizationId: orgId },
+      });
+      if (!client) {
+        throw new BadRequestException(
+          `Client with ID '${entry.clientId}' not found in your organization.`,
+        );
+      }
+    }
+  }
+
+  private validateEntry({ type, amount, fromAccountId, toAccountId, clientId }: Entry) {
+    if (new Decimal(amount).lte(0)) {
       throw new BadRequestException('Transaction amount must be greater than zero');
     }
-
-    switch (dto.type) {
-      case 'INCOME':
-        if (!dto.toAccountId) {
-          throw new BadRequestException(
-            'Income transactions require a destination account (toAccountId). Please select which account will receive this income.'
-          );
-        }
-        if (dto.fromAccountId) {
-          throw new BadRequestException(
-            'For income transactions, you only need to select which account will receive the income. Do not select a source account. If you need to transfer funds between accounts, use the TRANSFER transaction type instead.'
-          );
-        }
-        break;
-      case 'EXPENSE':
-        if (!dto.fromAccountId) {
-          throw new BadRequestException(
-            'Expense transactions require a source account (fromAccountId). Please select which account will be charged.'
-          );
-        }
-        if (dto.toAccountId) {
-          throw new BadRequestException(
-            'For expense transactions, you only need to select which account the expense is being charged to. Do not select a destination account. If you need to transfer funds between accounts, use the TRANSFER transaction type instead.'
-          );
-        }
-        break;
-      case 'TRANSFER':
-        if (!dto.fromAccountId || !dto.toAccountId) {
-          throw new BadRequestException(
-            'Transfer transactions require both source (fromAccountId) and destination (toAccountId) accounts.'
-          );
-        }
-        if (dto.fromAccountId === dto.toAccountId) {
-          throw new BadRequestException(
-            'Cannot transfer funds to the same account. Source and destination must be different.'
-          );
-        }
-        break;
-      default:
-        throw new BadRequestException(
-          `Invalid transaction type '${dto.type}'. Must be one of: INCOME, EXPENSE, TRANSFER`
-        );
+    if (clientId && type !== 'INCOME') {
+      throw new BadRequestException('Only income can be linked to a client.');
     }
-  }
 
-  private async updateAccountBalances(transaction: any) {
-    const amount = new Decimal(transaction.amount);
-
-    switch (transaction.type) {
+    switch (type) {
       case 'INCOME':
-        if (transaction.toAccountId) {
-          await this.prisma.account.update({
-            where: { id: transaction.toAccountId },
-            data: { balance: { increment: amount } },
-          });
+        if (!toAccountId) {
+          throw new BadRequestException('Income needs the account that receives it (toAccountId).');
+        }
+        if (fromAccountId) {
+          throw new BadRequestException(
+            'Income has no source account. Use a TRANSFER to move funds between accounts.',
+          );
         }
         break;
       case 'EXPENSE':
-        if (transaction.fromAccountId) {
-          await this.prisma.account.update({
-            where: { id: transaction.fromAccountId },
-            data: { balance: { decrement: amount } },
-          });
+        if (!fromAccountId) {
+          throw new BadRequestException(
+            'Expenses need the account they are paid from (fromAccountId).',
+          );
+        }
+        if (toAccountId) {
+          throw new BadRequestException(
+            'Expenses have no destination account. Use a TRANSFER to move funds between accounts.',
+          );
         }
         break;
       case 'TRANSFER':
-        if (transaction.fromAccountId && transaction.toAccountId) {
-          await this.prisma.$transaction([
-            this.prisma.account.update({
-              where: { id: transaction.fromAccountId },
-              data: { balance: { decrement: amount } },
-            }),
-            this.prisma.account.update({
-              where: { id: transaction.toAccountId },
-              data: { balance: { increment: amount } },
-            }),
-          ]);
+        if (!fromAccountId || !toAccountId) {
+          throw new BadRequestException(
+            'Transfers need both a source (fromAccountId) and a destination (toAccountId).',
+          );
+        }
+        if (fromAccountId === toAccountId) {
+          throw new BadRequestException('Source and destination accounts must be different.');
         }
         break;
     }
   }
 
-  private async revertAccountBalances(transaction: any) {
-    const amount = new Decimal(transaction.amount);
-
-    switch (transaction.type) {
-      case 'INCOME':
-        if (transaction.toAccountId) {
-          await this.prisma.account.update({
-            where: { id: transaction.toAccountId },
-            data: { balance: { decrement: amount } },
-          });
-        }
-        break;
-      case 'EXPENSE':
-        if (transaction.fromAccountId) {
-          await this.prisma.account.update({
-            where: { id: transaction.fromAccountId },
-            data: { balance: { increment: amount } },
-          });
-        }
-        break;
-      case 'TRANSFER':
-        if (transaction.fromAccountId && transaction.toAccountId) {
-          await this.prisma.$transaction([
-            this.prisma.account.update({
-              where: { id: transaction.fromAccountId },
-              data: { balance: { increment: amount } },
-            }),
-            this.prisma.account.update({
-              where: { id: transaction.toAccountId },
-              data: { balance: { decrement: amount } },
-            }),
-          ]);
-        }
-        break;
-    }
-  }
-
-  private formatTransaction(transaction: any) {
-    return {
-      ...transaction,
-      amount: transaction.amount.toString(),
-    };
+  private formatTransaction<T extends { amount: Decimal }>(transaction: T) {
+    return { ...transaction, amount: transaction.amount.toString() };
   }
 }

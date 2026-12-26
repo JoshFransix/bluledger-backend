@@ -184,32 +184,38 @@ export class OrganizationsService {
     }
 
     // Calculate total balances by currency
-    const balancesByCurrency = accounts.reduce((acc, account) => {
-      const currency = account.currency || 'USD';
-      if (!acc[currency]) {
-        acc[currency] = {
-          total: 0,
-          assets: 0,
-          liabilities: 0,
-        };
-      }
-      const balance = parseFloat(account.balance.toString());
-      acc[currency].total += balance;
-      
-      if (account.type === 'ASSET') {
-        acc[currency].assets += balance;
-      } else if (account.type === 'LIABILITY') {
-        acc[currency].liabilities += balance;
-      }
-      
-      return acc;
-    }, {} as Record<string, { total: number; assets: number; liabilities: number }>);
+    const balancesByCurrency = accounts.reduce(
+      (acc, account) => {
+        const currency = account.currency || 'USD';
+        if (!acc[currency]) {
+          acc[currency] = {
+            total: 0,
+            assets: 0,
+            liabilities: 0,
+          };
+        }
+        const balance = parseFloat(account.balance.toString());
+        acc[currency].total += balance;
+
+        if (account.type === 'ASSET') {
+          acc[currency].assets += balance;
+        } else if (account.type === 'LIABILITY') {
+          acc[currency].liabilities += balance;
+        }
+
+        return acc;
+      },
+      {} as Record<string, { total: number; assets: number; liabilities: number }>,
+    );
 
     // Calculate net worth (assets - liabilities)
-    const netWorthByCurrency = Object.entries(balancesByCurrency).reduce((acc, [currency, data]) => {
-      acc[currency] = data.assets - data.liabilities;
-      return acc;
-    }, {} as Record<string, number>);
+    const netWorthByCurrency = Object.entries(balancesByCurrency).reduce(
+      (acc, [currency, data]) => {
+        acc[currency] = data.assets - data.liabilities;
+        return acc;
+      },
+      {} as Record<string, number>,
+    );
 
     return {
       id: organization.id,
@@ -247,7 +253,7 @@ export class OrganizationsService {
       orderBy: { createdAt: 'asc' },
     });
 
-    return members.map(m => ({
+    return members.map((m) => ({
       id: m.id,
       userId: m.userId,
       email: m.user.email,
@@ -331,7 +337,12 @@ export class OrganizationsService {
     };
   }
 
-  async updateMemberRole(orgId: string, memberId: string, newRole: string, requestingUserId: string) {
+  async updateMemberRole(
+    orgId: string,
+    memberId: string,
+    newRole: string,
+    requestingUserId: string,
+  ) {
     // Verify requesting user is admin
     const requestingMembership = await this.prisma.organizationMember.findUnique({
       where: {
@@ -350,6 +361,14 @@ export class OrganizationsService {
     const validRoles = ['admin', 'member', 'viewer'];
     if (!validRoles.includes(newRole)) {
       throw new BadRequestException(`Invalid role. Must be one of: ${validRoles.join(', ')}`);
+    }
+
+    const existing = await this.prisma.organizationMember.findFirst({
+      where: { id: memberId, organizationId: orgId },
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Member not found');
     }
 
     // Update member role
@@ -393,8 +412,8 @@ export class OrganizationsService {
     }
 
     // Get member to check if they're trying to remove themselves
-    const memberToRemove = await this.prisma.organizationMember.findUnique({
-      where: { id: memberId },
+    const memberToRemove = await this.prisma.organizationMember.findFirst({
+      where: { id: memberId, organizationId: orgId },
       include: { user: true },
     });
 
